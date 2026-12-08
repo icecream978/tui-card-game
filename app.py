@@ -103,7 +103,6 @@ FELT_CSS = """
 [data-testid="stHeader"] { background: transparent !important; }
 [data-testid="stMarkdownContainer"]:not([data-testid="stAlert"] *):not(button *), [data-testid="stCaptionContainer"], [data-testid="stHeading"] { color: #f6f1de !important; }
 """
-ECO = bool(st.session_state.get("eco_mode", False))
 
 FX2_CSS = """
 /* ===== โล้ะ ===== */
@@ -180,14 +179,7 @@ FX2_CSS = """
 @keyframes conffall { to { transform: translateY(115vh) rotate(720deg); } }
 """
 
-ECO_CSS = """
-.fx-heavy { display: none !important; }
-.pc.deal, .pc.flipc, .flip, .crown, .plus-float, .loh-stamp span, .podium .blk, .seat.turn, .mult-badge, .mult-badge .mult-num, .pc.sel, .fx-title, .fx-banner, .bd.fire, div[style*="border: 1.5px solid #2e7d32"] { animation: none !important; }
-.crown { opacity: 1 !important; } .plus-float { display: none !important; }
-.sparkle::before, .sparkle::after { display: none !important; }
-.roll-in { transform: translateY(calc(var(--n) * -1.4em)) !important; }
-"""
-st.markdown("<style>" + FX_CSS + FX2_CSS + (FELT_CSS if FELT_THEME else "") + (ECO_CSS if ECO else "") + "</style>", unsafe_allow_html=True)
+st.markdown("<style>" + FX_CSS + FX2_CSS + (FELT_CSS if FELT_THEME else "") + "</style>", unsafe_allow_html=True)
 
 # ---------------------------------------------------------
 # 🇹🇭 แปลภาษายศหมากไทย & จัดการรูปภาพ
@@ -202,8 +194,11 @@ RANK_THAI = {
     "Jut": "จุก", "JUT": "จุก", "jut": "จุก", "Juk": "จุก"
 }
 
+@st.cache_data(show_spinner=False)
 def img_url(path):
-    return "app/static/" + os.path.basename(path)
+    mime = "image/png" if path.lower().endswith(".png") else "image/jpeg"
+    with open(path, "rb") as f:
+        return f"data:{mime};base64,{base64.b64encode(f.read()).decode()}"
 
 def get_rank_thai(rank):
     return RANK_THAI.get(str(rank).strip(), str(rank))
@@ -227,11 +222,11 @@ def get_card_image_path(card):
     }
     mapped_rank = rank_map.get(raw_rank, raw_rank)
     
-    path_jpg = f"static/{color}_{mapped_rank}.jpg"
-    path_png = f"static/{color}_{mapped_rank}.png"
-    
-    if os.path.exists(path_jpg): return path_jpg
-    elif os.path.exists(path_png): return path_png
+    # หาได้ทั้งในโฟลเดอร์ images/ และ static/
+    for folder in ("images", "static"):
+        for ext in ("jpg", "png"):
+            path = f"{folder}/{color}_{mapped_rank}.{ext}"
+            if os.path.exists(path): return path
     return None
 
 # ---------------------------------------------------------
@@ -491,7 +486,7 @@ LOH_TEASES = [
 
 def loh_fx_html():
     rnd = random.Random(f"{server.game_id}-{server.round_num}-{server.multiplier}-{server.loh_players}")
-    shake = "" if ECO else '<style>[data-testid="stAppViewContainer"]{animation:fxshake .6s ease-in-out}</style>'
+    shake = '<style>[data-testid="stAppViewContainer"]{animation:fxshake .6s ease-in-out}</style>'
     return f'{shake}<div class="loh-stamp"><span>โล้ะ!!</span></div><div class="loh-tease">{rnd.choice(LOH_TEASES)}</div>'
 
 # เอฟเฟกต์พิเศษตามชุด (ปิดทั้งหมดเมื่อเปิดโหมดประหยัด)
@@ -500,7 +495,7 @@ FX_EXTRA = {"Sa-Hoo": "lightning", "Sa-Jut": "lightning", "Pho-Jut": "fire", "Ph
 
 def fx_extra_html(ptype, seq):
     kind = FX_EXTRA.get(ptype)
-    if ECO or not kind: return ""
+    if not kind: return ""
     if kind == "lightning": return '<div class="fx-heavy fx-flash blue"></div>'
     if kind == "fire": return '<div class="fx-heavy fx-fire"></div>'
     if kind == "burst":
@@ -642,7 +637,6 @@ def hand_strip_html(hand):
 # ---------------------------------------------------------
 # 🚪 PHASE 0: Lobby
 # ---------------------------------------------------------
-st.toggle("🔋 โหมดประหยัดเอฟเฟกต์ (มือถือเก่า)", key="eco_mode")
 
 if server.phase == "lobby":
     st.subheader("🏠 รอผู้เล่นครบ 4 คน")
@@ -866,7 +860,7 @@ elif server.phase == "round_summary":
             st.session_state.confetti_until = time.time() + 6
         elif exact:
             st.balloons()
-    if is_final_round and not ECO and time.time() < st.session_state.get("confetti_until", 0):
+    if is_final_round and time.time() < st.session_state.get("confetti_until", 0):
         st.markdown(confetti_html(), unsafe_allow_html=True)
 
     if is_final_round:
