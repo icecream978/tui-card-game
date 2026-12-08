@@ -8,11 +8,9 @@ import math
 import html as _html
 from streamlit_autorefresh import st_autorefresh
 from tui_engine import (
-    deal_round, deal_step, needs_redeal, can_play_tui, can_play_sahoo,
-    get_available_tuis, get_available_sahoos, resolve_trick,
+    deal_step, can_play_tui, can_play_sahoo, resolve_trick,
     get_available_sa_juk, get_available_pho_juk, get_available_five_juk,
     get_available_pho_hoo, get_available_five_hoo, get_available_six_hoo, validate_play,
-    RANK_ORDER, RANK_COUNTS
 )
 
 # ---------------------------------------------------------
@@ -180,28 +178,16 @@ FX2_CSS = """
 @keyframes podrise { from { transform: scaleY(0); } to { transform: scaleY(1); } }
 .conf span { position: fixed; top: -20px; width: 8px; height: 14px; z-index: 99998; pointer-events: none; animation: conffall 3.5s linear both; }
 @keyframes conffall { to { transform: translateY(115vh) rotate(720deg); } }
-/* ===== อีโมจิโต้ตอบ ===== */
-.rx-layer { position: fixed; inset: 0; z-index: 99996; pointer-events: none; }
-.rx { position: absolute; bottom: 12%; text-align: center; font-size: 38px; animation: rxup 3s ease-out forwards; }
-.rx small { display: block; font-size: 11px; color: #fff; text-shadow: 0 1px 3px #000; }
-@keyframes rxup { 0% { transform: translateY(0) scale(.5); opacity: 0; } 10% { opacity: 1; transform: translateY(-20px) scale(1.2); } 100% { transform: translateY(-55vh) scale(1); opacity: 0; } }
-[class*="st-key-rx_"] button { font-size: 18px !important; padding: 2px 0 !important; }
 """
 
 ECO_CSS = """
 .fx-heavy { display: none !important; }
-.pc.deal, .pc.flipc, .flip, .crown, .plus-float, .loh-stamp span, .podium .blk, .seat.turn, .mult-badge, .mult-badge .mult-num, .pc.sel, .fx-title, .fx-banner, .rx, .bd.fire, div[style*="border: 1.5px solid #2e7d32"] { animation: none !important; }
+.pc.deal, .pc.flipc, .flip, .crown, .plus-float, .loh-stamp span, .podium .blk, .seat.turn, .mult-badge, .mult-badge .mult-num, .pc.sel, .fx-title, .fx-banner, .bd.fire, div[style*="border: 1.5px solid #2e7d32"] { animation: none !important; }
 .crown { opacity: 1 !important; } .plus-float { display: none !important; }
 .sparkle::before, .sparkle::after { display: none !important; }
 .roll-in { transform: translateY(calc(var(--n) * -1.4em)) !important; }
 """
 st.markdown("<style>" + FX_CSS + FX2_CSS + (FELT_CSS if FELT_THEME else "") + (ECO_CSS if ECO else "") + "</style>", unsafe_allow_html=True)
-
-@st.cache_data(show_spinner=False)
-def img_data_uri(path):
-    mime = "image/png" if path.lower().endswith(".png") else "image/jpeg"
-    with open(path, "rb") as f:
-        return f"data:{mime};base64,{base64.b64encode(f.read()).decode()}"
 
 # ---------------------------------------------------------
 # 🇹🇭 แปลภาษายศหมากไทย & จัดการรูปภาพ
@@ -215,6 +201,9 @@ RANK_THAI = {
     "Pao": "เผ่า", "PAO": "เผ่า", "pao": "เผ่า", "Phao": "เผ่า", "PHAO": "เผ่า", "phao": "เผ่า",
     "Jut": "จุก", "JUT": "จุก", "jut": "จุก", "Juk": "จุก"
 }
+
+def img_url(path):
+    return "app/static/" + os.path.basename(path)
 
 def get_rank_thai(rank):
     return RANK_THAI.get(str(rank).strip(), str(rank))
@@ -238,8 +227,8 @@ def get_card_image_path(card):
     }
     mapped_rank = rank_map.get(raw_rank, raw_rank)
     
-    path_jpg = f"images/{color}_{mapped_rank}.jpg"
-    path_png = f"images/{color}_{mapped_rank}.png"
+    path_jpg = f"static/{color}_{mapped_rank}.jpg"
+    path_png = f"static/{color}_{mapped_rank}.png"
     
     if os.path.exists(path_jpg): return path_jpg
     elif os.path.exists(path_png): return path_png
@@ -253,6 +242,7 @@ class GameServer:
         self.room_id = room_id
         self.lock = threading.RLock()
         self.players = {}
+        self.last_active = time.time()
         self.reset_game()
 
     def reset_game(self, keep_players=False):
@@ -282,7 +272,6 @@ class GameServer:
         self.played_pieces = []
         self.play_order = []
         self.exact_streak = [0, 0, 0, 0]
-        self.reactions = []
 
 class RoomManager:
     def __init__(self): self.rooms = {}
@@ -298,11 +287,14 @@ ROOM_STORE_VERSION = 2
 def get_room_manager(version): return RoomManager()
 room_manager = get_room_manager(ROOM_STORE_VERSION)
 
+qp = st.query_params
+
 if "my_id" not in st.session_state:
-    st.session_state.my_id = f"user_{int(time.time() * 1000)}_{random.randint(100, 999)}"
+    st.session_state.my_id = qp.get("pid") or f"user_{int(time.time() * 1000)}_{random.randint(100, 999)}"
+qp["pid"] = st.session_state.my_id
 
 if "current_room" not in st.session_state:
-    st.session_state.current_room = None
+    st.session_state.current_room = qp.get("room")
 
 if "selected_cards" not in st.session_state:
     st.session_state.selected_cards = []
@@ -339,7 +331,7 @@ def render_pretty_card_board(hand, req_cnt=1, disabled=False, validator=None):
                         if deal_anim:
                             cls += " deal"
                             sty = f' style="--r:{(card_idx - (len(hand) - 1) / 2) * 4:.1f}deg;animation-delay:{card_idx * 0.09:.2f}s"'
-                        st.markdown(f'<img class="{cls}"{sty} src="{img_data_uri(img_path)}">', unsafe_allow_html=True)
+                        st.markdown(f'<img class="{cls}"{sty} src="{img_url(img_path)}">', unsafe_allow_html=True)
                     
                     btn_label = f"✅ {card_label(card)}" if is_sel else card_label(card)
                     btn_type = "primary" if is_sel else "secondary"
@@ -378,10 +370,11 @@ def render_pretty_card_board(hand, req_cnt=1, disabled=False, validator=None):
 # ---------------------------------------------------------
 if not st.session_state.current_room:
     st.title("🎴 เกมตุ่ย Mobile")
-    player_name = st.text_input("ชื่อผู้เล่น:", value=st.session_state.get("player_name", ""), key="name_input", placeholder="กรอกชื่อ...")
+    player_name = st.text_input("ชื่อผู้เล่น:", value=st.session_state.get("player_name", qp.get("name", "")), key="name_input", placeholder="กรอกชื่อ...")
 
     if player_name.strip():
         st.session_state.player_name = player_name.strip()
+        qp["name"] = st.session_state.player_name
         st.divider()
         c_code, c_btn = st.columns([2, 1])
         new_room_code = c_code.text_input("รหัสห้อง:", placeholder="เช่น ROOM1", label_visibility="collapsed").strip().upper()
@@ -390,6 +383,9 @@ if not st.session_state.current_room:
                 st.session_state.current_room = new_room_code
                 st.rerun()
 
+        now = time.time()
+        for r_id in [r for r, s in list(room_manager.rooms.items()) if now - getattr(s, "last_active", now) > 3600]:
+            room_manager.rooms.pop(r_id, None)
         st.caption("หรือเลือกห้องที่มีอยู่:")
         for r_id, r_server in list(room_manager.rooms.items()):
             p_cnt = len([p for p in r_server.players.values() if p["role"].startswith("P")])
@@ -408,28 +404,49 @@ room_code = st.session_state.current_room
 server = room_manager.get_or_create_room(room_code)
 for _k, _v in vars(GameServer(room_code)).items():
     if not hasattr(server, _k): setattr(server, _k, _v)  # เติมค่าที่ห้องจากโค้ดรุ่นก่อนยังไม่มี (กัน AttributeError)
+server.last_active = time.time()
+st.query_params["room"] = room_code
 
 if my_id not in server.players:
     taken = {p["p_idx"] for p in server.players.values() if p["p_idx"] >= 0}
     free_seats = [i for i in range(4) if i not in taken]
     role, p_idx = (f"P{free_seats[0] + 1}", free_seats[0]) if free_seats else ("Spectator", -1)
-    server.players[my_id] = {"name": st.session_state.player_name, "role": role, "p_idx": p_idx}
+    name = st.session_state.get("player_name") or st.query_params.get("name", "ผู้เล่น")
+    server.players[my_id] = {"name": name, "role": role, "p_idx": p_idx}
 
 my_player_info = server.players[my_id]
 my_role, my_name, my_p_idx = my_player_info["role"], my_player_info["name"], my_player_info["p_idx"]
 
+# หัวห้อง = คนที่นั่งเลขน้อยสุดที่ยังอยู่ (P1 หลุด ก็มีคนกดต่อได้)
+seated = sorted(p["p_idx"] for p in server.players.values() if p["p_idx"] >= 0)
+is_host = bool(seated) and my_p_idx == seated[0]
+
 # Header
 c_head, c_reset, c_leave = st.columns([6, 1, 1])
-c_head.markdown(f"🏠 **{room_code}** | **{my_name}** (`{my_role}`)")
-if c_reset.button("🔄", help="รีเซ็ตเกม (เฉพาะ P1)", disabled=(my_role != "P1")):
-    server.reset_game(keep_players=True)
-    st.session_state.selected_cards = []
-    st.rerun()
+c_head.markdown(f"🏠 **{room_code}** | **{my_name}** (`{my_role}`{' 👑' if is_host else ''})")
+if c_reset.button("🔄", help="รีเซ็ตเกม (เฉพาะหัวห้อง)", disabled=not is_host):
+    st.session_state.confirm_reset = True
 if c_leave.button("🚪", help="ออกจากห้อง"):
-    server.players.pop(my_id, None)
+    with server.lock:
+        server.players.pop(my_id, None)
+        if not server.players:
+            room_manager.rooms.pop(room_code, None)
     st.session_state.current_room = None
     st.session_state.selected_cards = []
+    if "room" in st.query_params: del st.query_params["room"]
     st.rerun()
+
+if st.session_state.get("confirm_reset"):
+    st.warning("⚠️ รีเซ็ตเกม? คะแนนทั้งหมดจะหาย")
+    c_y, c_n = st.columns(2)
+    if c_y.button("ยืนยันรีเซ็ต", type="primary", use_container_width=True):
+        server.reset_game(keep_players=True)
+        st.session_state.confirm_reset = False
+        st.session_state.selected_cards = []
+        st.rerun()
+    if c_n.button("ยกเลิก", use_container_width=True):
+        st.session_state.confirm_reset = False
+        st.rerun()
 
 def get_player_name(idx):
     p = next((p for p in server.players.values() if p["p_idx"] == idx), None)
@@ -441,6 +458,18 @@ FX_TIERS = {
     "Pho-Jut": (3, "🔥 โฟจุก!"), "Pho-Hoo": (3, "🔥 โฟฮู้!"),
     "Five-Jut": (3, "🔥 ไฟฟ์จุก!"), "Five-Hoo": (3, "🔥 ไฟฟ์ฮู้!"),
     "Six-Hoo": (4, "👑 ซิกฮู้!!"),
+}
+
+PLAY_TYPES = {
+    "เม็ด (1 ใบ)": ("Med", 1, lambda h: len(h) > 0),
+    "ตุ่ย (2)": ("Tui", 2, can_play_tui),
+    "ซาฮู้ (3)": ("Sa-Hoo", 3, can_play_sahoo),
+    "ซาจุก (3)": ("Sa-Jut", 3, get_available_sa_juk),
+    "โฟจุก (4)": ("Pho-Jut", 4, get_available_pho_juk),
+    "ไฟฟ์จุก (5)": ("Five-Jut", 5, get_available_five_juk),
+    "โฟฮู้ (4)": ("Pho-Hoo", 4, get_available_pho_hoo),
+    "ไฟฟ์ฮู้ (5)": ("Five-Hoo", 5, get_available_five_hoo),
+    "ซิกฮู้ (6)": ("Six-Hoo", 6, get_available_six_hoo),
 }
 
 def esc(t):
@@ -501,9 +530,11 @@ def play_trick_fx():
     if ss.get("fx_html") and time.time() < ss.get("fx_until", 0):
         st.markdown(ss.fx_html, unsafe_allow_html=True)
 
-def record_play(p_idx, cards):
-    """ลงไพ่ + จดลำดับการลง (ใช้พลิกเปิดไล่ทีละคน)"""
+def record_play(p_idx, cards, play_type=None):
+    """ลงไพ่ + จดลำดับการลง (ตั้งประเภทไพ่ใน lock เดียวกัน กันคำนวณผลด้วยประเภทเก่า)"""
     with server.lock:
+        if play_type is not None:
+            server.current_play_type = play_type
         server.current_plays[p_idx] = cards
         if p_idx not in server.play_order: server.play_order.append(p_idx)
 
@@ -550,25 +581,6 @@ def seat_strip_html(show_table):
         tag = ("⭐" if i == my_p_idx else "") + ("🎯" if i == server.leader else "")
         tiles += f'<div class="seat{" turn" if i in turn else ""}"><div class="sn">{tag}P{i+1}·{esc(get_player_name(i))}</div>{meter}<div class="cbs">{cb}</div></div>'
     return f'<div class="seats">{tiles}</div>'
-
-REACTS = ["👏", "😭", "🤣", "😈", "🙏"]
-
-def render_reaction_bar():
-    cols = st.columns(len(REACTS))
-    for k, e in enumerate(REACTS):
-        if cols[k].button(e, key=f"rx_{k}", use_container_width=True):
-            now = time.time()
-            if now - st.session_state.get("rx_last", 0) > 1:  # กันกดรัว
-                st.session_state.rx_last = now
-                server.reactions.append({"id": time.time_ns(), "t": now, "emoji": e, "who": my_name})
-                del server.reactions[:-20]
-
-def render_reactions_layer():
-    now = time.time()
-    items = [r for r in server.reactions if now - r["t"] < 5]
-    if items:
-        h = "".join(f'<div class="rx" style="left:{8 + r["id"] % 76}%">{r["emoji"]}<small>{esc(r["who"])}</small></div>' for r in items)
-        st.markdown(f'<div class="rx-layer">{h}</div>', unsafe_allow_html=True)
 
 def roll_html(old, new):
     """ตัวเลขวิ่งทีละหน่วยจาก old -> new (CSS ล้วน)"""
@@ -622,7 +634,7 @@ def hand_strip_html(hand):
     for k, c in enumerate(hand):
         p = get_card_image_path(c)
         if p:
-            parts.append(f'<img class="pc flipc" style="width:11%;max-height:70px;animation-delay:{k * 0.2:.1f}s" src="{img_data_uri(p)}">')
+            parts.append(f'<img class="pc flipc" style="width:11%;max-height:70px;animation-delay:{k * 0.2:.1f}s" src="{img_url(p)}">')
         else:
             parts.append(f'<span style="padding:2px 6px;border:1px solid #888;border-radius:6px">{card_label(c)}</span>')
     return '<div style="display:flex;flex-wrap:wrap;gap:3px;justify-content:center;margin-bottom:6px">' + "".join(parts) + "</div>"
@@ -631,8 +643,6 @@ def hand_strip_html(hand):
 # 🚪 PHASE 0: Lobby
 # ---------------------------------------------------------
 st.toggle("🔋 โหมดประหยัดเอฟเฟกต์ (มือถือเก่า)", key="eco_mode")
-if server.phase != "lobby": render_reaction_bar()
-render_reactions_layer()
 
 if server.phase == "lobby":
     st.subheader("🏠 รอผู้เล่นครบ 4 คน")
@@ -644,7 +654,7 @@ if server.phase == "lobby":
         if p_found: cols[i].success(f"P{i+1}: {p_found['name']} ✅")
         else: cols[i].warning(f"P{i+1}: (ว่าง)")
 
-    if len(active_ps) == 4 and my_role == "P1":
+    if len(active_ps) == 4 and is_host:
         if st.button("🚀 เริ่มเกมทันที", type="primary", use_container_width=True):
             run_deal(None, True)
             st.rerun()
@@ -659,12 +669,12 @@ elif server.phase == "loh_reveal":
         st.error(f"P{p_i+1} ({get_player_name(p_i)}) โล้ะ! ไม่มีตี่ / บิน / ช้างเลย")
         st.markdown(hand_strip_html(server.loh_hands[p_i]), unsafe_allow_html=True)
     st.caption("แจกใหม่ คะแนนรอบนี้คูณเพิ่ม และคนโล้ะจะเป็นผู้เปิดนำ (ถ้าแจกใหม่แล้วโล้ะอีก จะคูณต่อ)")
-    if my_role == "P1":
+    if is_host:
         if st.button("🎴 แจกใหม่", type="primary", use_container_width=True):
             run_deal(server.deal_prev_leader, server.deal_first, server.multiplier, server.loh_leader)
             st.rerun()
     else:
-        st.info("รอ P1 กดแจกใหม่...")
+        st.info("รอหัวห้องกดแจกใหม่...")
 
 # ---------------------------------------------------------
 # 🎲 PHASE 1: Bidding
@@ -777,29 +787,9 @@ elif server.phase == "playing":
             # Leader เลือกเปิดหมาก
             if my_p_idx == server.leader and my_p_idx not in server.current_plays:
                 st.write("🔥 **ถึงตาคุณเปิดหมากนำ:**")
-                play_opts = ["เม็ด (1 ใบ)"]
-                if can_play_tui(my_hand): play_opts.append("ตุ่ย (2)")
-                if can_play_sahoo(my_hand): play_opts.append("ซาฮู้ (3)")
-                if get_available_sa_juk(my_hand): play_opts.append("ซาจุก (3)")
-                if get_available_pho_juk(my_hand): play_opts.append("โฟจุก (4)")
-                if get_available_five_juk(my_hand): play_opts.append("ไฟฟ์จุก (5)")
-                if get_available_pho_hoo(my_hand): play_opts.append("โฟฮู้ (4)")
-                if get_available_five_hoo(my_hand): play_opts.append("ไฟฟ์ฮู้ (5)")
-                if get_available_six_hoo(my_hand): play_opts.append("ซิกฮู้ (6)")
-
+                play_opts = [lb for lb, (_t, _n, ok) in PLAY_TYPES.items() if ok(my_hand)]
                 play_type = st.radio("ประเภท:", play_opts, horizontal=True, label_visibility="collapsed")
-                
-                req_cnt = 1
-                if "2" in play_type: req_cnt = 2
-                elif "3" in play_type: req_cnt = 3
-                elif "4" in play_type: req_cnt = 4
-                elif "5" in play_type: req_cnt = 5
-                elif "6" in play_type: req_cnt = 6
-
-                ptype_map = {"เม็ด": "Med", "ตุ่ย": "Tui", "ซาฮู้": "Sa-Hoo", "ซาจุก": "Sa-Jut", "โฟจุก": "Pho-Jut", "โฟฮู้": "Pho-Hoo", "ไฟฟ์ฮู้": "Five-Hoo", "ไฟฟ์จุก": "Five-Jut", "ซิกฮู้": "Six-Hoo"}
-                matched_type = "Med"
-                for k, v in ptype_map.items():
-                    if k in play_type: matched_type = v; break
+                matched_type, req_cnt, _ = PLAY_TYPES[play_type]
 
                 # ⚡ [AUTO-SELECT 3] ถ้าไพ่ในมือ Leader เหลือ <= req_cnt ให้ติ๊กเลือกไพ่ทั้งหมดให้อัตโนมัติทันที
                 if len(my_hand) <= req_cnt:
@@ -810,8 +800,7 @@ elif server.phase == "playing":
                     validator=lambda cs, t=matched_type: validate_play(t, cs)
                 )
                 if played_cards:
-                    record_play(server.leader, played_cards)
-                    server.current_play_type = matched_type
+                    record_play(server.leader, played_cards, matched_type)
                     st.rerun()
 
             # Follower ลงตาม
@@ -883,13 +872,13 @@ elif server.phase == "round_summary":
     if is_final_round:
         st.markdown("### 🏆 สรุปผลการแข่งขัน")
         st.markdown(podium_html(new_tot), unsafe_allow_html=True)
-        if my_role == "P1":
+        if is_host:
             if st.button("🎮 เล่นใหม่ (ผู้เล่นชุดเดิม)", type="primary", use_container_width=True):
                 server.reset_game(keep_players=True)
                 st.session_state.selected_cards = []
                 st.rerun()
-        else: st.info("รอ P1 กดเล่นใหม่...")
-    elif my_role == "P1":
+        else: st.info("รอหัวห้องกดเล่นใหม่...")
+    elif is_host:
         if st.button("➡️ ไปต่อรอบถัดไป", type="primary", use_container_width=True):
             for i in range(4): server.scores[i] += round_results[i]
             server.exact_streak = list(streak_now)
@@ -901,4 +890,4 @@ elif server.phase == "round_summary":
             st.session_state.selected_cards = []
             run_deal(server.prev_leader, False)
             st.rerun()
-    else: st.info("รอ P1 กดไปต่อรอบถัดไป...")
+    else: st.info("รอหัวห้องกดไปต่อรอบถัดไป...")
