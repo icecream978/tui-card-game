@@ -28,12 +28,19 @@ class Piece:
     def __hash__(self):
         return hash(self.key())
 
-def build_deck():
+def build_deck(n_players=4):
     deck = []
     for color in ("Red", "Black"):
         for rank, count in RANK_COUNTS.items():
             for _ in range(count):
                 deck.append(Piece(rank, color))
+    if n_players == 3:
+        # โหมด 3 คน: เอาจุกแดง 1 เม็ด และจุกดำ 1 เม็ดออก -> 30 ใบ มือละ 10
+        for color in ("Red", "Black"):
+            for k, p in enumerate(deck):
+                if p.rank == "Jut" and p.color == color:
+                    del deck[k]
+                    break
     return deck
 
 SAHOO_SETS = {
@@ -208,10 +215,14 @@ def get_available_five_hoo(hand):
 def get_available_six_hoo(hand):
     return _hoo_options(hand, 3)
 
-def deal_new_hands():
-    deck = build_deck()
+def hand_size_for(n_players):
+    return 8 if n_players == 4 else 10
+
+def deal_new_hands(n_players=4):
+    deck = build_deck(n_players)
     random.shuffle(deck)
-    return [deck[i * 8:(i + 1) * 8] for i in range(4)]
+    h = hand_size_for(n_players)
+    return [deck[i * h:(i + 1) * h] for i in range(n_players)]
 
 def needs_redeal(hand):
     return not any(p.is_high() for p in hand)
@@ -223,15 +234,19 @@ def find_red_tee_holder(hands):
                 return i
     return 0
 
-def deal_step(prev_leader=None, is_first_round=False, multiplier=1, loh_leader=None):
+def next_loh_multiplier(multiplier):
+    """ตัวคูณตาโละ: x2 -> x4 -> x6 ... (เพิ่มครั้งละ 2)"""
+    return 2 if multiplier <= 1 else multiplier + 2
+
+def deal_step(prev_leader=None, is_first_round=False, multiplier=1, loh_leader=None, n_players=4):
     """แจกไพ่ 1 ครั้ง (ไม่วนซ้ำ) เพื่อให้หน้าเว็บค้างโชว์คนโล้ะก่อนแจกใหม่
     คืนค่า (hands, loh_players, leader, multiplier, loh_leader)
     - มีคนโล้ะ: loh_players ไม่ว่าง, leader=None, multiplier x2, loh_leader=คนโล้ะคนแรก
     - ไม่มีใครโล้ะ: loh_players=[] และ leader พร้อมใช้งาน"""
-    hands = deal_new_hands()
+    hands = deal_new_hands(n_players)
     loh_players = [i for i, h in enumerate(hands) if needs_redeal(h)]
     if loh_players:
-        return hands, loh_players, None, multiplier * 2, loh_players[0]
+        return hands, loh_players, None, next_loh_multiplier(multiplier), loh_players[0]
     if loh_leader is not None:
         leader = loh_leader
     elif is_first_round:
@@ -260,10 +275,13 @@ def deal_round(prev_leader=None, is_first_round=False):
             current_loh_leader = loh_players[0]
             multiplier *= 2
 
-def resolve_trick(plays, play_type, leader):
+def resolve_trick(plays, play_type, leader, facedown=(), n_players=4):
+    """facedown = ผู้เล่นที่คว่ำหมาก (ไม่สู้) -> ไม่มีสิทธิ์ชนะไม้นี้"""
     valid_candidates = []
     for p_idx, pieces in plays.items():
-        turn_priority = (4 - (p_idx - leader) % 4)
+        if p_idx in facedown and p_idx != leader:
+            continue
+        turn_priority = (n_players - (p_idx - leader) % n_players)
         if play_type == "Med":
             score = (pieces[0].value()[0], pieces[0].value()[1], turn_priority)
             valid_candidates.append((score, p_idx))
@@ -304,3 +322,16 @@ def resolve_trick(plays, play_type, leader):
         valid_candidates.sort(key=lambda x: x[0], reverse=True)
         return valid_candidates[0][1]
     return leader
+
+def score_round(bid, won, mult=1, chuan=None, chuan_ok=False):
+    """คะแนนต่อรอบของผู้เล่น 1 คน
+    - ช้วน: สำเร็จ +20 / ล้มเหลว -20 (คูณตัวคูณตาโละ)
+    - นอน (เรียก 0 กิน 0): +3 เสมอ (ไม่คูณ)
+    - ครบ: เรียก x ตัวคูณ + 5 / ไม่ครบ: -(ส่วนต่าง) x ตัวคูณ"""
+    if chuan:
+        return 20 * mult if chuan_ok else -20 * mult
+    if bid == 0 and won == 0:
+        return 3
+    if bid == won:
+        return bid * mult + 5
+    return -abs(won - bid) * mult
